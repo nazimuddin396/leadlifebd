@@ -2623,7 +2623,7 @@ ${text}
                 case 'ad-view': container.innerHTML = renderAdViewPage(); break;
                 case 'micro-job': container.innerHTML = await renderMicroJobPage(); break;
                 case 'job-details': container.innerHTML = await renderJobDetailsPage(); break;
-                case 'job-post': container.innerHTML = renderJobPostPage(); break;
+                case 'job-post': container.innerHTML = await renderJobPostPage(); break;
                 case 'job-history': container.innerHTML = await renderJobPostHistoryPage(); break;
                 case 'drive-offer': container.innerHTML = await renderDriveOfferPage(); break;
                 case 'offer-order': container.innerHTML = await renderOfferOrderPage(); break;
@@ -4627,7 +4627,7 @@ async function renderResellingPage() {
         const shortDescription=String(p.description||p.shopName||p.vendorName||'প্রোডাক্টের বিস্তারিত দেখতে ক্লিক করুন').replace(/<[^>]*>/g,' ').trim();
         return `<div class="product-card resell-modern-card" data-group="${ve(groups.join(','))}" data-search="${ve((p.name+' '+(p.description||'')+' '+(p.shopName||'')).toLowerCase())}" onclick="openResellProduct('${p._key}')">
             <div class="resell-card-image"><img src="${ve(imgs[0]||'https://via.placeholder.com/240')}" class="product-img" alt="${ve(p.name||'Product')}" onerror="this.src='https://via.placeholder.com/240'"><span class="resell-card-tag">${tag}</span><button class="resell-heart" type="button" onclick="event.stopPropagation();toggleSaveResellProduct('${p._key}')">${saved[p._key]?'♥':'♡'}</button></div>
-            <div class="product-info"><div class="product-name">${ve(p.name||'Product')}</div>
+            <div class="product-info"><div class="product-name">${ve(p.name||'Product')}</div><div class="resell-price-top"><b>৳${Number(p.discountPrice||0).toFixed(2)}</b><small>Vendor Price</small></div><div style="font-size:10px;color:#7a877e">সর্বোচ্চ বিক্রয় মূল্য: ৳${Number(p.maxSellingPrice||0).toFixed(2)}</div>
             <button class="product-order-btn" type="button" onclick="event.stopPropagation();openResellProduct('${p._key}')"><i class="fas fa-eye"></i> বিস্তারিত দেখুন</button></div></div>`;
     };
     const group=(key,title,icon)=>{const list=products.filter(p=>getProductGroups(p).includes(key));return list.length?`<section class="resell-product-section"><h3><span><i class="fas ${icon}"></i> ${title}</span><small>${list.length} টি</small></h3><div class="grid-2">${list.slice(0,12).map(card).join('')}</div></section>`:'';};
@@ -4978,8 +4978,220 @@ document.addEventListener('touchend',function(e){if(window.__resellTouchX==null|
 })();
 </script>
 
-</body>
-</html>
+
+<script>
+/* LEAD LIFE User Panel follow-up: income history, submit history, leadership/network labels, repeat views. */
+(function(){
+  const safe = v => ve(v == null ? '' : String(v));
+  const dateValue = v => {
+    if (v === undefined || v === null || v === '') return 'N/A';
+    const n = typeof v === 'number' ? v : (String(v).trim() && /^\d+$/.test(String(v).trim()) ? Number(v) : NaN);
+    const d = new Date(Number.isFinite(n) ? n : v);
+    return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString('en-BD',{timeZone:'Asia/Dhaka',day:'numeric',month:'short',year:'numeric'});
+  };
+  const dateTime = v => {
+    if (v === undefined || v === null || v === '') return 'N/A';
+    const n = typeof v === 'number' ? v : (String(v).trim() && /^\d+$/.test(String(v).trim()) ? Number(v) : NaN);
+    const d = new Date(Number.isFinite(n) ? n : v);
+    return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleString('en-BD',{timeZone:'Asia/Dhaka',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true});
+  };
+  const jobImgs = job => {
+    const a = Array.isArray(job?.imageUrls) ? job.imageUrls.filter(Boolean) : Array.isArray(job?.images) ? job.images.filter(Boolean) : [];
+    if(job?.logoUrl&&!a.includes(job.logoUrl))a.unshift(job.logoUrl);
+    if(!a.length&&job?.imageUrl)a.push(job.imageUrl);
+    return [...new Set(a)];
+  };
+  const gallery = (arr,cls='job-image-gallery') => arr?.length ? `<div class="${cls}">${arr.map((u,i)=>`<img src="${safe(u)}" alt="ছবি ${i+1}" onclick="openJobImagePreview(this.src)" onerror="this.style.display='none'">`).join('')}</div>` : '';
+  const stateText = s => ({pending:'অপেক্ষমাণ',approved:'অনুমোদিত',rejected:'বাতিল',completed:'সম্পন্ন',paid:'পরিশোধিত'}[String(s||'').toLowerCase()]||s||'অপেক্ষমাণ');
+  const currentUid = () => String(auth.currentUser?.uid||userProfile?.uid||tgUser?.id||'');
+
+  // Micro Job cards: count unique approved workers, hide the old remaining-work label/date,
+  // and expose a dedicated submission-history shortcut.
+  window.renderMicroJobPage = async function(){
+    const uid=currentUid();
+    const jobs=await loadMicroJobs();
+    const [mineSnap,allSnap]=await Promise.all([
+      db.ref('jobSubmissions').orderByChild('userId').equalTo(uid).once('value'),
+      db.ref('jobSubmissions').once('value')
+    ]);
+    const mine=[];mineSnap.forEach(c=>mine.push({_key:c.key,...(c.val()||{})}));
+    const all=[];allSnap.forEach(c=>all.push({_key:c.key,...(c.val()||{})}));
+    mine.sort((a,b)=>Number(b.submittedAt||0)-Number(a.submittedAt||0));
+    const latestMine={};
+    mine.forEach(x=>{if(!latestMine[x.jobId]||Number(x.submittedAt||0)>Number(latestMine[x.jobId].submittedAt||0))latestMine[x.jobId]=x;});
+    const latestWorkerJob={};
+    all.forEach(x=>{
+      const k=String(x.jobId||'')+'|'+String(x.userId||x.uid||x.affiliateId||x.telegramId||x._key);
+      if(!latestWorkerJob[k]||Number(x.submittedAt||0)>Number(latestWorkerJob[k].submittedAt||0))latestWorkerJob[k]=x;
+    });
+    const completed={};
+    Object.values(latestWorkerJob).forEach(x=>{if(String(x.status||'').toLowerCase()==='approved')completed[x.jobId]=(completed[x.jobId]||0)+1;});
+    const available=jobs.filter(j=>{
+      const total=Math.max(0,Number(j.slots||0)),done=completed[j._key]||0,latest=latestMine[j._key];
+      return total>done&&(!latest||String(latest.status||'').toLowerCase()==='rejected');
+    });
+    const cards=available.map(job=>{
+      const imgs=jobImgs(job),done=completed[job._key]||0,total=Math.max(0,Number(job.slots||0)),pct=total?Math.min(100,done/total*100):0;
+      const left=Math.max(0,total-done);
+      return `<article class="job-card job-card-premium job-card-progress" onclick="openJobDetails('${safe(job._key)}')"><div class="job-card-main">${imgs[0]?`<img src="${safe(imgs[0])}" class="job-card-logo" alt="${safe(job.title)}" onclick="event.stopPropagation();openJobImagePreview(this.src)">`:`<div class="job-card-logo job-card-placeholder"><i class="fas fa-briefcase"></i></div>`}<div class="job-card-copy"><b>${safe(job.title||'Micro Job')}</b><strong>৳${Number(job.reward||0).toFixed(2)}</strong><small>${String(latestMine[job._key]?.status||'').toLowerCase()==='rejected'?'আগের প্রুফ Reject হয়েছে · আবার করতে পারবেন':'কাজ করে আয় করুন'}</small></div></div><div class="job-progress-label"><span>সম্পন্ন ${done}/${total}</span><span>${left}টি স্লট</span></div><div class="job-progress-track"><span style="width:${pct}%"></span></div><div class="job-meta"><span><i class="fas fa-users"></i> মোট ${total}টি কাজ</span></div></article>`;
+    }).join('');
+    const history=mine.map(sub=>{
+      const status=String(sub.status||'pending').toLowerCase(),cls=status==='approved'?'submission-approved':status==='rejected'?'submission-rejected':'submission-pending';
+      const imgs=Array.isArray(sub.proofImages)?sub.proofImages:(sub.proofImage?[sub.proofImage]:[]);
+      return `<article class="submitted-job-card ${cls}"><div class="submitted-job-top"><b>${safe(sub.jobTitle||'Micro Job')}</b><span class="submission-pill">${safe(stateText(status))}</span></div><div class="submitted-job-meta"><span>Reward: ৳${Number(sub.reward||0).toFixed(2)}</span><span>জমার তারিখ: ${safe(dateTime(sub.submittedAt))}</span></div>${sub.proof?`<p class="submission-note">${safe(sub.proof)}</p>`:''}${gallery(imgs,'job-image-gallery proof-image-gallery')}${sub.reviewReason||sub.adminNote?`<p class="submission-note">${safe(sub.reviewReason||sub.adminNote)}</p>`:''}${status==='rejected'?`<button class="btn btn-orange" style="margin-top:9px" onclick="currentJobId='${safe(sub.jobId)}';navigateTo('job-details')">আবার কাজ করুন</button>`:''}</article>`;
+    }).join('');
+    const totalSlots=jobs.reduce((n,j)=>n+Math.max(0,Number(j.slots||0)-(completed[j._key]||0)),0);
+    const completedTotal=Object.values(completed).reduce((a,b)=>a+b,0);
+    return `<div class="card microjob-hero"><div><h3><i class="fas fa-briefcase"></i> Micro Jobs</h3><p>কাজ সম্পন্ন করে ইনকাম করুন</p></div><div class="microjob-count">${totalSlots}<small>Available</small></div><div class="microjob-actions"><button onclick="navigateProtected('job-post')"><i class="fas fa-plus"></i> Post Job</button><button onclick="navigateTo('job-history')"><i class="fas fa-clipboard-list"></i> Job Submit History</button></div><div class="microjob-summary">মোট সম্পন্ন কাজ: <b>${completedTotal}</b></div></div><h3 class="microjob-section-title">Available Jobs <span>${available.length}</span></h3>${cards||'<div class="card empty-state">এই মুহূর্তে নতুন কোনো কাজ নেই।</div>'}`;
+  };
+
+  // The old job-history route pointed to Job Post History. It now shows a user's Micro Job submissions.
+  window.renderJobSubmitHistoryPage=async function(){
+    const uid=currentUid();if(!uid)return '<div class="card">লগইন করুন।</div>';
+    const snap=await db.ref('jobSubmissions').orderByChild('userId').equalTo(uid).once('value'),items=[];
+    snap.forEach(c=>items.push({_key:c.key,...(c.val()||{})}));
+    items.sort((a,b)=>Number(b.submittedAt||0)-Number(a.submittedAt||0));
+    const rows=items.map(sub=>{
+      const status=String(sub.status||'pending').toLowerCase(),cls=status==='approved'?'submission-approved':status==='rejected'?'submission-rejected':'submission-pending';
+      const imgs=Array.isArray(sub.proofImages)?sub.proofImages:(sub.proofImage?[sub.proofImage]:[]);
+      return `<article class="submitted-job-card ${cls}"><div class="submitted-job-top"><b>${safe(sub.jobTitle||'Micro Job')}</b><span class="submission-pill">${safe(stateText(status))}</span></div><div class="submitted-job-meta"><span>৳${Number(sub.reward||0).toFixed(2)}</span><span>${safe(dateTime(sub.submittedAt))}</span></div>${sub.proof?`<p class="submission-note">${safe(sub.proof)}</p>`:''}${gallery(imgs,'job-image-gallery proof-image-gallery')}${sub.reviewReason||sub.adminNote?`<p class="submission-note">${safe(sub.reviewReason||sub.adminNote)}</p>`:''}${status==='rejected'?`<button class="btn btn-orange" onclick="currentJobId='${safe(sub.jobId)}';navigateTo('job-details')">আবার কাজ করুন</button>`:''}</article>`;
+    }).join('');
+    return `<div class="card"><div style="display:flex;align-items:center;gap:10px"><button class="btn-sm btn-orange-outline" onclick="navigateTo('micro-job')"><i class="fas fa-arrow-left"></i></button><h3 style="color:var(--primary-orange)"><i class="fas fa-clipboard-list"></i> Job Submit History</h3></div><p style="font-size:12px;color:#788;margin:10px 0">আপনার সাবমিট করা সব কাজ ও বর্তমান অবস্থা</p></div>${rows||'<div class="card empty-state">এখনো কোনো কাজ সাবমিট করেননি।</div>'}`;
+  };
+  window.renderJobPostHistoryPage=window.renderJobSubmitHistoryPage;
+  const priorRenderPage=window.renderPage;
+  window.renderPage=async function(page,...args){
+    if(page==='job-history'){
+      const c=document.getElementById('app-container');if(c)c.innerHTML=await window.renderJobSubmitHistoryPage();
+      return;
+    }
+    return priorRenderPage.apply(this,[page,...args]);
+  };
+
+  // Put a Job Post History shortcut at the top; the existing post/proof history remains intact below.
+  const oldJobPostPage=window.renderJobPostPage;
+  window.renderJobPostPage=async function(){
+    let html=await oldJobPostPage();
+    html=html.replace('<div class="card"><h3 style="color:var(--primary-orange);margin-bottom:8px"><i class="fas fa-bullhorn"></i> Post Your Own Job', '<div class="job-post-history-shortcut" style="display:flex;align-items:center;gap:9px;padding:13px 15px;margin:0 0 12px;background:#fff;border:1px solid #f1dfd5;border-radius:13px;color:#e65a24;font-weight:700;cursor:pointer" onclick="document.getElementById(\'jobPostHistorySection\')?.scrollIntoView({behavior:\'smooth\',block:\'start\'})"><i class="fas fa-history"></i> Job Post History <i class="fas fa-chevron-down" style="margin-left:auto"></i></div><div class="card"><h3 style="color:var(--primary-orange);margin-bottom:8px"><i class="fas fa-bullhorn"></i> Post Your Own Job');
+    html=html.replace('<h3 class="microjob-section-title">আপনার পোস্ট করা জবের হিস্ট্রি', '<h3 id="jobPostHistorySection" class="microjob-section-title"><i class="fas fa-history"></i> Job Post History · আপনার পোস্ট করা জবের হিস্ট্রি');
+    return html;
+  };
+
+  // Leadership leaderboard shows Affiliate ID instead of the database record key.
+  window.renderLeadershipPage=async function(){
+    const leaders=[];
+    try{
+      const snap=await db.ref('users').once('value');
+      snap.forEach(child=>{
+        const u=child.val()||{},refs=Number(u.referralSummary?.totalReferrals||u.referrals||0),earned=Number(u.totalEarned||u.walletSummary?.totalBalance||0),score=currentLeaderTab==='referrer'?refs:earned;
+        if(score>0)leaders.push({affiliateId:u.affiliateId||u.referralCode||'---',fullName:u.fullName||[u.firstName,u.lastName].filter(Boolean).join(' ')||'User',photo:u.photoUrl||u.profileImage||`https://ui-avatars.com/api/?name=${encodeURIComponent(u.fullName||'U')}&background=FF5722&color=fff`,score,verified:u.verificationStatus});
+      });
+      leaders.sort((a,b)=>b.score-a.score);
+    }catch(e){console.warn('Leadership data load failed',e);}
+    const top=leaders.slice(0,15);
+    const html=top.length?top.map((l,i)=>{const rank=i+1,cls=rank===1?'rank-1':rank===2?'rank-2':rank===3?'rank-3':'rank-other',score=currentLeaderTab==='referrer'?`${l.score} <i class="fas fa-users" style="font-size:11px;color:#999"></i>`:`৳${l.score.toFixed(2)}`;return `<div class="leader-item"><div class="leader-rank ${cls}">${rank}</div><img src="${safe(l.photo)}" style="width:45px;height:45px;border-radius:50%;object-fit:cover;border:2px solid #eee"><div class="leader-info"><div class="leader-name">${safe(l.fullName)} ${getVerificationBadge(l.verified)}</div><div style="font-size:11px;color:#777">Affiliate ID: ${safe(l.affiliateId)}</div></div><div class="leader-score">${score}</div></div>`;}).join(''):'<div style="text-align:center;padding:30px;color:#999"><i class="fas fa-trophy" style="font-size:40px;margin-bottom:10px"></i><p>No leaders yet</p></div>';
+    return `<div class="card" style="background:linear-gradient(135deg,#FFD700,#FFA000);color:white;border:none;text-align:center"><i class="fas fa-trophy" style="font-size:50px;margin-bottom:10px"></i><h3 style="font-size:22px">Top 15 Leaders</h3><p style="font-size:13px;opacity:.9">সর্বোচ্চ রেফারেলকারী ও আয়কারী ইউজারগণ</p></div><div class="leaderboard-tab"><button class="${currentLeaderTab==='referrer'?'active':''}" onclick="switchLeaderTab('referrer')">🏆 Top Referrers</button><button class="${currentLeaderTab==='earner'?'active':''}" onclick="switchLeaderTab('earner')">💰 Top Earners</button></div>${html}`;
+  };
+
+  // My Network: show the actual registration/join date on every referred member card.
+  window.loadNetworkData=async function(){
+    if(!userProfile)return;
+    const container=document.getElementById('refListContainer');if(!container)return;
+    try{
+      const uid=auth.currentUser?.uid||userProfile.uid||tgUser?.id;
+      const snap=await db.ref(`users/${uid}/referredUsers`).once('value'),referred=snap.val()||{},ids=Object.keys(referred),cache=[];
+      const userSnaps=await Promise.all(ids.map(id=>db.ref(`users/${id}`).once('value').catch(()=>null)));
+      userSnaps.forEach((uSnap,i)=>{
+        if(!uSnap?.exists())return;
+        const u=uSnap.val()||{},id=ids[i],fullName=u.fullName||[u.firstName,u.lastName].filter(Boolean).join(' ')||'User';
+        cache.push({_key:id,fullName,photo:u.photoUrl||u.profileImage||`https://ui-avatars.com/api/?name=${encodeURIComponent(fullName)}&background=FF5722&color=fff`,affiliateId:u.affiliateId||id,verificationStatus:u.verificationStatus||'unverified',joinDate:u.registrationDate||u.createdAt||u.joinedAt||u.joinDate||referred[id]||0,email:u.email||''});
+      });
+      cache.sort((a,b)=>Number(b.joinDate||0)-Number(a.joinDate||0));
+      const total=cache.length,verified=cache.filter(x=>x.verificationStatus==='verified').length;
+      const set=(id,val)=>{const el=document.getElementById(id);if(el)el.textContent=val;};set('networkTotalCount',total);set('networkVerifiedCount',verified);set('networkPendingCount',total-verified);
+      if(!total){container.innerHTML='<div class="card" style="text-align:center;padding:28px;color:#999"><i class="fas fa-users-slash" style="font-size:38px;margin-bottom:10px"></i><p>এখনো কোনো রেফার ইউজার নেই।</p></div>';return;}
+      container.innerHTML=cache.map(u=>`<div class="ref-user-card network-user-item" data-status="${safe(u.verificationStatus)}" data-search="${safe((u.fullName+' '+u.affiliateId+' '+u.email).toLowerCase())}"><img src="${safe(u.photo)}" class="ref-avatar"><div class="ref-info"><div class="ref-name">${safe(u.fullName)} ${getVerificationBadge(u.verificationStatus)}</div><div class="ref-meta">Affiliate ID: ${safe(u.affiliateId)}</div><div class="ref-meta">${safe(u.email||'')}</div><div class="ref-meta"><i class="far fa-calendar-alt"></i> Join Date: ${safe(dateValue(u.joinDate))}</div><div style="margin-top:5px"><span class="ref-status ${u.verificationStatus==='verified'?'status-verified':'status-unverified'}">${u.verificationStatus==='verified'?'Verified ✓':u.verificationStatus==='pending'?'Pending':'Unverified'}</span></div></div></div>`).join('');
+    }catch(e){console.error(e);container.innerHTML=`<p style="text-align:center;color:#F44336">Network data লোড করা যায়নি: ${safe(e.message)}</p>`;}
+  };
+
+  // Income ledger: try full ledger reads, then per-user queries if Firebase rules block collection reads.
+  window.getWalletLedgerData=async function(){
+    const rawIds=[auth.currentUser?.uid,userProfile?.uid,tgUser?.id,userProfile?.telegramId,userProfile?.affiliateId,userProfile?.referralCode].filter(v=>v!==undefined&&v!==null&&String(v).trim()!=='').map(String);
+    const ids=[...new Set([...rawIds,...rawIds.filter(x=>/^\d+$/.test(x)).map(x=>'tg_'+x)])],idSet=new Set(ids);
+    if(!idSet.size)return {transactions:[],submissions:[],withdrawals:[],referrals:[]};
+    const readAll=async path=>{try{const snap=await db.ref(path).once('value'),rows=[];snap.forEach(c=>rows.push({_key:c.key,...(c.val()||{})}));return {rows,ok:true};}catch(e){console.warn('Income ledger read blocked:',path,e);return {rows:[],ok:false};}};
+    const belongs=x=>[x.userId,x.uid,x.userUid,x.memberId,x.telegramId,x.affiliateId,x.referrerUserId,x.accountId].some(v=>v!==undefined&&v!==null&&idSet.has(String(v)));
+    const readLedger=async path=>{
+      const full=await readAll(path);if(full.ok)return full.rows.filter(belongs);
+      const found=[];
+      for(const id of ids){
+        for(const field of ['userId','uid','telegramId','affiliateId']){
+          try{const snap=await db.ref(path).orderByChild(field).equalTo(id).once('value');snap.forEach(c=>found.push({_key:c.key,...(c.val()||{})}));}catch(e){}
+        }
+      }
+      const seen=new Set();return found.filter(x=>{const k=x._key;if(seen.has(k))return false;seen.add(k);return true;});
+    };
+    const [wallet,legacy,subData,refData,withdrawData]=await Promise.all([readLedger('walletTransactions'),readLedger('transactions'),readLedger('jobSubmissions'),readAll('referrals'),readAll('withdrawRequests')]);
+    const tx=[...wallet.map(x=>({...x,_source:'walletTransactions'})),...legacy.map(x=>({...x,_source:'transactions'}))];
+    const submissions=subData;
+    submissions.filter(x=>['approved','completed','paid'].includes(String(x.status||'').toLowerCase())&&Number(x.reward??x.amount??0)>0).forEach(x=>{
+      const amount=Number(x.reward??x.amount??0),stamp=Number(x.approvedAt||x.reviewedAt||x.completedAt||x.submittedAt||x.createdAt||0);
+      const exists=tx.some(t=>String(t.submissionId||'')===String(x._key)||String(t.jobId||'')===String(x.jobId||'')&&Number(t.amount||0)===amount&&['job_reward','micro_job','micro_job_reward'].includes(String(t.type||'').toLowerCase())&&Math.abs(Number(t.createdAt||0)-stamp)<86400000);
+      if(!exists)tx.push({_key:'jobsubmission_'+x._key,type:'job_reward',title:x.jobTitle||'Micro Job Reward',jobTitle:x.jobTitle,jobId:x.jobId,amount,status:x.status,createdAt:stamp,userId:x.userId,submissionId:x._key,_source:'jobSubmissions'});
+    });
+    const referrals=refData.rows.filter(x=>idSet.has(String(x.referrerUserId||'')));
+    referrals.filter(x=>x.bonusPaid===true||x.bonusPaid==='true').forEach(x=>{
+      const amount=Number(x.bonus||appSettings?.referralBonus||0),stamp=Number(x.verifiedAt||x.createdAt||0);if(amount<=0)return;
+      if(!tx.some(t=>String(t.referralId||'')===String(x._key)||String(t.type||'').toLowerCase()==='referral_bonus'&&Number(t.amount||0)===amount&&Math.abs(Number(t.createdAt||0)-stamp)<86400000))tx.push({_key:'referral_'+x._key,type:'referral_bonus',title:'Referral Bonus',amount,status:'completed',createdAt:stamp,userId:userProfile?.uid,referralId:x._key,_source:'referrals'});
+    });
+    const unique=new Map();
+    tx.forEach(t=>{const sig=[String(t.userId||t.uid||''),String(t.type||t.transactionType||t.category||''),Number(t.amount??t.credit??t.earning??0),Number(t.createdAt||t.approvedAt||0),String(t.referenceId||t.submissionId||t.jobId||t.referralId||t._key||'')].join('|');if(!unique.has(sig))unique.set(sig,t);});
+    const transactions=[...unique.values()].sort((a,b)=>Number(b.createdAt||b.approvedAt||b.completedAt||0)-Number(a.createdAt||a.approvedAt||a.completedAt||0));
+    return {transactions,submissions,withdrawals:withdrawData.rows.filter(belongs),referrals};
+  };
+
+  window.renderIncomeHistoryPage=async function(){
+    let data;
+    try{data=await window.getWalletLedgerData();}catch(e){return `<div class="card"><h3>All Income History</h3><p>ইনকাম হিস্ট্রি লোড করা যায়নি। আবার চেষ্টা করুন।</p><button class="btn btn-orange" onclick="renderPage('income-history')">আবার চেষ্টা করুন</button></div>`;}
+    const labels={ad:'বিজ্ঞাপন দেখে আয়',ad_view:'বিজ্ঞাপন দেখে আয়',adview:'বিজ্ঞাপন দেখে আয়',ad_reward:'বিজ্ঞাপন দেখে আয়',advertisement_reward:'বিজ্ঞাপন দেখে আয়',micro_job:'মাইক্রো জব থেকে আয়',job_reward:'মাইক্রো জব থেকে আয়',micro_job_reward:'মাইক্রো জব থেকে আয়',referral:'রেফারেল কমিশন',referral_bonus:'রেফারেল কমিশন',target_bonus:'টার্গেট বোনাস',welcome_bonus:'ওয়েলকাম বোনাস',signup_bonus:'রেজিস্ট্রেশন বোনাস',salary:'মাসিক আয়',commission:'কমিশন',reselling_profit:'রিসেলিং লাভ',resell_profit:'রিসেলিং লাভ',product_profit:'প্রোডাক্ট বিক্রির লাভ',task_reward:'টাস্ক সম্পন্ন করার আয়',affiliate_commission:'অ্যাফিলিয়েট কমিশন',digital_product_sale:'ডিজিটাল প্রোডাক্ট বিক্রির আয়',smm_commission:'SMM কমিশন'};
+    const rows=(data.transactions||[]).filter(t=>Number(t.amount??t.credit??t.earning??t.reward??t.profit??0)>0&&!['rejected','cancelled','failed','pending'].includes(String(t.status||'completed').toLowerCase())).map(t=>{
+      const amount=Number(t.amount??t.credit??t.earning??t.reward??t.profit??0),type=String(t.type||t.transactionType||t.category||'').replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().replace(/[ -]/g,'_');
+      const source=t.sourceTitle||t.incomeSource||t.sourceName||t.jobTitle||t.taskTitle||t.offerTitle||t.adTitle||t.productName||t.serviceName||t.reason||labels[type]||t.title||t.source||t.category||'অন্যান্য ইনকাম';
+      const title=t.title&&!/^income$/i.test(t.title)?t.title:source;
+      const details=[t.description,t.jobId?`Job ID: ${t.jobId}`:'',t.orderId?`Order ID: ${t.orderId}`:'',t.referenceId?`রেফারেন্স: ${t.referenceId}`:'',t.referralId?`Referral ID: ${t.referralId}`:'',t._source?`উৎস রেকর্ড: ${t._source}`:''].filter(Boolean).join(' · ');
+      return `<article class="history-item"><div class="history-info"><div class="history-title">${safe(title)}</div><span class="history-source"><i class="fas fa-arrow-trend-up"></i> আয়ের উৎস: ${safe(source)}</span><div class="history-meta">${safe(dateTime(t.createdAt||t.approvedAt||t.completedAt||t.timestamp||t.date))} · ${safe(stateText(t.status||'completed'))}${details?' · '+safe(details):''}</div></div><div class="history-amount positive">+৳${amount.toFixed(2)}</div></article>`;
+    }).join('');
+    return `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:15px"><button class="btn-sm btn-orange-outline" onclick="navigateTo('wallet')" style="width:auto"><i class="fas fa-arrow-left"></i></button><h3 style="color:var(--primary-orange)">All Income History</h3></div><p style="font-size:12px;color:#888;margin-bottom:12px">প্রতিটি ইনকামের উৎস, বিস্তারিত তথ্য, তারিখ ও পরিমাণ এখানে দেখা যাবে।</p><div class="income-history-list">${rows||'<div style="text-align:center;padding:30px;color:#999"><i class="fas fa-inbox" style="font-size:40px;margin-bottom:10px"></i><p>এখনো কোনো সম্পন্ন ইনকাম রেকর্ড পাওয়া যায়নি।</p></div>'}</div></div>`;
+  };
+
+  // Count a new view on every Home feed display, including repeat visits by the same account.
+  window.markPostViewOnce=async function(postId){
+    if(!postId)return false;
+    const ref=db.ref(`homePosts/${postId}`);
+    const result=await ref.transaction(post=>{
+      if(!post)return post;
+      const count=Math.max(Number(post.views||0),Number(post.viewCount||0))+1;
+      post.views=count;post.viewCount=count;return post;
+    });
+    return !!result.committed;
+  };
+  // Avoid counting the same post twice when opened from a notification/comment action;
+  // the Home feed render itself records that visit.
+  window.openNotificationPost=async function(postId,notificationKey){
+    const uid=auth.currentUser?.uid||tgUser?.id||userProfile?.uid;
+    if(uid&&notificationKey)await db.ref(`userNotifications/${uid}/${notificationKey}/read`).set(true).catch(()=>{});
+    const snap=await db.ref(`homePosts/${postId}`).once('value').catch(()=>null);
+    if(!snap?.exists()){showToast('এই পোস্টটি পাওয়া যাচ্ছে না।','error');return;}
+    currentHomePostId=postId;currentPage='home';
+    document.querySelectorAll('.nav-item').forEach(item=>{item.classList.toggle('active',item.dataset.page==='home');});
+    await renderPage('home');window.scrollTo(0,0);
+    requestAnimationFrame(()=>{const el=document.getElementById('homePost-'+postId);if(el){el.scrollIntoView({behavior:'smooth',block:'start'});el.classList.add('post-highlight');}});
+    if(uid)updateNotificationBadge();
+  };
+  window.openHomePostComments=async function(id){currentHomePostId=id;navigateTo('post-comments');};
+})();
+</script>
+
 <style>
 .review-card{display:flex;flex-direction:column;align-items:flex-start;gap:11px;min-height:205px}
 .review-card .review-stars{order:0}
@@ -5047,3 +5259,346 @@ document.addEventListener('touchend',function(e){if(window.__resellTouchX==null|
 @media(max-width:380px){.notification-page-head{padding:13px}.notification-page-head h2{font-size:16px}.notification-page-head button{padding:8px;font-size:10px}.home-feed-install-card{gap:8px;padding:10px}.home-feed-install-copy b{font-size:12px}.home-feed-install-card>button{padding:9px;font-size:10px}}
 
 </style>
+
+
+<style>
+.job-image-gallery{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.job-image-gallery img{width:68px;height:68px;object-fit:cover;border-radius:10px;border:1px solid #e6ece8;cursor:zoom-in;background:#f6f6f6}.proof-image-gallery img{width:58px;height:58px}
+.job-card-progress{padding:13px;margin:9px 0;cursor:pointer}.job-card-main{display:flex;align-items:center;gap:11px}.job-card-logo{width:62px;height:62px;flex:0 0 62px;object-fit:cover;border-radius:12px;background:#f4f6f4;cursor:zoom-in}.job-card-placeholder{display:grid;place-items:center;color:#ef5b2a;font-size:22px}.job-card-copy{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.job-card-copy b{font-size:14px;color:#26382d}.job-card-copy strong{font-size:16px;color:#14844b}.job-card-copy small{font-size:10px;color:#8a948d}.job-progress-label{display:flex;justify-content:space-between;margin:12px 0 5px;font-size:10px;color:#718078}.job-progress-track{height:7px;border-radius:20px;background:#edf1ee;overflow:hidden}.job-progress-track span{display:block;height:100%;border-radius:20px;background:linear-gradient(90deg,#18a365,#8bd7a8)}.microjob-summary{grid-column:1/-1;font-size:11px;color:#fff;background:#ffffff20;padding:7px 10px;border-radius:9px}.job-details-heading{display:flex;align-items:center;gap:12px;padding:12px;background:#f8faf8;border-radius:13px}.job-details-heading img{width:74px;height:74px;object-fit:cover;border-radius:12px;cursor:zoom-in}.job-details-heading div{display:flex;flex-direction:column;gap:5px}.job-details-heading b{font-size:16px}.job-details-heading strong{font-size:18px;color:#16834a}.job-details-heading small{font-size:10px;color:#7c8980}.job-detail-title{font-size:14px;color:var(--primary-orange);margin:16px 0 7px}.job-proof-instruction{font-size:12px;color:#68766d;line-height:1.6}.job-submission-state,.job-rejected-note{padding:13px;border-radius:11px;background:#fff4e6;color:#9b5b00;font-size:12px;margin:12px 0}.job-submission-state p{margin-top:5px}.job-owner-card{background:#fff;border:1px solid #e7eee9;border-radius:15px;padding:13px;margin:10px 0;box-shadow:0 3px 12px #173b2108}.job-owner-head{display:flex;align-items:center;gap:10px}.job-owner-head>img{width:54px;height:54px;object-fit:cover;border-radius:10px;cursor:zoom-in}.job-owner-head>div{display:flex;flex-direction:column;gap:4px}.job-owner-head b{font-size:13px}.job-owner-head small,.job-owner-meta{font-size:10px;color:#7c8980}.job-owner-status{font-size:10px;padding:5px 8px;border-radius:20px;background:#eef5f0;color:#387451}.job-owner-card>p,.job-owner-proof>p{font-size:11px;color:#647268;margin:8px 0}.job-owner-proof-title{font-size:12px;font-weight:800;color:#263b2e;margin:12px 0 6px}.job-owner-proof{padding:10px 0;border-top:1px solid #edf1ee}.job-owner-proof-head{display:flex;align-items:center;justify-content:space-between;gap:8px}.job-owner-proof-head b{font-size:12px}.job-owner-actions{display:flex;gap:8px;margin-top:9px}.job-owner-actions button{flex:1;padding:8px}.job-owner-empty{text-align:center;padding:16px;color:#9aa49d;font-size:12px;background:#fafcfb;border-radius:10px}.submission-pill.approved{background:#d8f7e4;color:#08783c}.submission-pill.rejected{background:#ffe1e1;color:#c22}
+</style>
+
+<script>
+/* LEAD LIFE focused User Panel updates: income ledger, Micro Jobs, proof uploads,
+   job-poster review workflow, and reselling card prices. */
+(function(){
+  const safeText = v => ve(v == null ? '' : String(v));
+  const jobImages = job => {
+    const arr = Array.isArray(job?.imageUrls) ? job.imageUrls.filter(Boolean) :
+      Array.isArray(job?.images) ? job.images.filter(Boolean) : [];
+    if (job?.logoUrl && !arr.includes(job.logoUrl)) arr.unshift(job.logoUrl);
+    if (!arr.length && job?.imageUrl) arr.push(job.imageUrl);
+    return [...new Set(arr)];
+  };
+  const statusLabel = status => ({pending:'অপেক্ষমাণ',approved:'অনুমোদিত',rejected:'বাতিল',completed:'সম্পন্ন',paid:'পরিশোধিত'}[String(status||'').toLowerCase()] || status || 'অপেক্ষমাণ');
+  window.openJobImagePreview = function(url){
+    if(!url)return;
+    document.getElementById('jobImagePreviewOverlay')?.remove();
+    const overlay=document.createElement('div');overlay.id='jobImagePreviewOverlay';
+    overlay.style.cssText='position:fixed;inset:0;z-index:15000;background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;padding:18px';
+    overlay.innerHTML=`<button type="button" aria-label="Close" style="position:absolute;right:18px;top:18px;width:42px;height:42px;border:0;border-radius:50%;background:#fff;color:#222;font-size:25px" onclick="document.getElementById('jobImagePreviewOverlay')?.remove()">×</button><img src="${safeText(url)}" style="max-width:100%;max-height:88vh;object-fit:contain;border-radius:12px" alt="Job image">`;
+    overlay.addEventListener('click',e=>{if(e.target===overlay)overlay.remove();});document.body.appendChild(overlay);
+  };
+  const galleryHtml = (images, cls='job-image-gallery') => images?.length ? `<div class="${cls}">${images.map((u,i)=>`<img src="${safeText(u)}" alt="ছবি ${i+1}" onclick="openJobImagePreview(this.src)" onerror="this.style.display='none'">`).join('')}</div>` : '';
+
+  // Multi-image job post form and save.
+  window.renderJobPostPage = async function(){
+    const uid=auth.currentUser?.uid||userProfile?.uid;
+    let posts=[],microJobs=[],allSubs=[];
+    try{
+      const [ps,ms,ss]=await Promise.all([db.ref('jobPosts').once('value'),db.ref('microJobs').once('value'),db.ref('jobSubmissions').once('value')]);
+      ps.forEach(c=>{const x=c.val()||{};if(String(x.userId||'')===String(uid||''))posts.push({_key:c.key,...x});});
+      ms.forEach(c=>microJobs.push({_key:c.key,...(c.val()||{})}));
+      ss.forEach(c=>allSubs.push({_key:c.key,...(c.val()||{})}));
+    }catch(e){console.warn('Job post history load failed',e);}
+    posts.sort((a,b)=>(b.submittedAt||0)-(a.submittedAt||0));
+    const history=posts.length?posts.map(post=>{
+      const related=microJobs.filter(j=>String(j.createdBy||j.userId||j.ownerId||'')===String(uid||'')&&(j.jobPostId===post._key||(!j.jobPostId&&String(j.title||'')===String(post.title||''))));
+      const jobIds=new Set(related.map(j=>j._key));
+      const proofs=allSubs.filter(s=>(jobIds.has(s.jobId)||s.jobPostId===post._key));
+      const imgs=jobImages(post);
+      return `<article class="job-owner-card"><div class="job-owner-head">${imgs[0]?`<img src="${safeText(imgs[0])}" onclick="openJobImagePreview(this.src)" alt="">`:''}<div style="flex:1;min-width:0"><b>${safeText(post.title||'আপনার পোস্ট')}</b><small>৳${Number(post.reward||0).toFixed(2)} প্রতি কাজ · ${Number(post.slots||0)}টি স্লট</small></div><span class="job-owner-status">${safeText(statusLabel(post.status))}</span></div>${galleryHtml(imgs)}<p>${safeText(post.description||'')}</p><div class="job-owner-meta">মোট বাজেট: ৳${Number(post.totalCost||0).toFixed(2)} · ${formatDateTime(post.submittedAt)}</div><div class="job-owner-proof-title">জমা দেওয়া প্রুফ (${proofs.length})</div>${proofs.length?proofs.map(sub=>{
+        const proofImgs=Array.isArray(sub.proofImages)?sub.proofImages:(sub.proofImage?[sub.proofImage]:[]);
+        const worker=sub.fullName||sub.affiliateId||sub.userId||'ইউজার';
+        const pending=String(sub.status||'pending').toLowerCase()==='pending';
+        return `<div class="job-owner-proof"><div class="job-owner-proof-head"><b>${safeText(worker)}</b><span class="submission-pill ${sub.status==='approved'?'approved':sub.status==='rejected'?'rejected':''}">${safeText(statusLabel(sub.status))}</span></div><div class="job-owner-meta">${formatDateTime(sub.submittedAt)} · পেমেন্ট ৳${Number(sub.reward||post.reward||0).toFixed(2)}</div>${sub.proof?`<p>${safeText(sub.proof)}</p>`:''}${galleryHtml(proofImgs,'job-image-gallery proof-image-gallery')}${sub.reviewReason||sub.adminNote?`<small class="submission-note">${safeText(sub.reviewReason||sub.adminNote)}</small>`:''}${pending?`<div class="job-owner-actions"><button type="button" class="btn btn-green" onclick="reviewPosterJobProof('${safeText(sub._key)}','approved')">Approve</button><button type="button" class="btn btn-danger" onclick="reviewPosterJobProof('${safeText(sub._key)}','rejected')">Reject</button></div>`:''}</div>`;
+      }).join(''):'<div class="job-owner-empty">এখনো কোনো প্রুফ জমা হয়নি।</div>'}</article>`;
+    }).join(''):'<div class="job-owner-empty">আপনি এখনো কোনো জব পোস্ট করেননি।</div>';
+    return `<div class="card"><h3 style="color:var(--primary-orange);margin-bottom:8px"><i class="fas fa-bullhorn"></i> Post Your Own Job</h3><p style="font-size:13px;color:#777;margin-bottom:15px">নিজের কাজ পোস্ট করে অন্য ইউজারদের দিয়ে কাজ করান</p><form onsubmit="handleJobPostSubmit(event)">
+      <div class="form-group"><label>Job Title *</label><input type="text" id="jpTitle" class="form-control" placeholder="e.g. Facebook Like" required></div>
+      <div class="form-group"><label>Description *</label><textarea id="jpDescription" class="form-control" rows="3" placeholder="What should users do?" required></textarea></div>
+      <div class="form-group"><label>Rules (Optional)</label><textarea id="jpRules" class="form-control" rows="2" placeholder="Any rules?"></textarea></div>
+      <div class="form-group"><label>Job Logo / একাধিক ছবি (Optional)</label><input type="file" id="jpLogoFiles" class="form-control" accept="image/*" multiple onchange="previewSelectedImages(this,'jpLogoPreview',8)"><div id="jpLogoPreview" class="upload-preview"></div><small>সর্বোচ্চ ৮টি ছবি নির্বাচন করতে পারবেন।</small></div>
+      <div class="form-group"><label>Job Link (Optional)</label><input type="url" id="jpJobLink" class="form-control" placeholder="https://facebook.com/post/..."></div>
+      <div class="grid-2"><div class="form-group"><label>Reward (৳) *</label><input type="number" id="jpReward" class="form-control" step="0.01" min="0.50" placeholder="Min 0.50" required oninput="updateJobPostCost()"></div><div class="form-group"><label>Total Slots *</label><input type="number" id="jpSlots" class="form-control" min="1" placeholder="10" required oninput="updateJobPostCost()"></div></div>
+      <div class="form-group"><label>Proof Instructions</label><input type="text" id="jpProof" class="form-control" placeholder="e.g. Submit your username"></div>
+      <div class="form-group"><label>Payment Method *</label><select id="jpPaymentMethod" class="form-control" required><option value="totalBalance">Main Balance (৳${Number(userProfile?.walletSummary?.totalBalance||0).toFixed(2)})</option><option value="voucherBalance">Voucher Balance (৳${Number(userProfile?.walletSummary?.voucherBalance||0).toFixed(2)})</option></select></div>
+      <div style="background:#e3f2fd;padding:12px;border-radius:8px;margin-bottom:16px;font-size:13px;color:#1565C0"><strong>Total Cost:</strong> <span id="totalCostDisplay">0.00</span> TK</div><button type="submit" id="jpSubmitBtn" class="btn btn-orange">Submit Job Post</button>
+    </form></div><h3 class="microjob-section-title">আপনার পোস্ট করা জবের হিস্ট্রি <span>${posts.length}</span></h3>${history}`;
+  };
+
+  window.renderJobPostHistoryPage = async function(){ return await window.renderJobPostPage(); };
+
+  window.handleJobPostSubmit = async function(e){
+    e.preventDefault();if(!userProfile)return;
+    const title=document.getElementById('jpTitle').value.trim(),description=document.getElementById('jpDescription').value.trim(),rules=document.getElementById('jpRules').value.trim();
+    const reward=Number(document.getElementById('jpReward').value),slots=parseInt(document.getElementById('jpSlots').value,10),proofInstructions=document.getElementById('jpProof').value.trim();
+    const files=document.getElementById('jpLogoFiles')?.files||[],jobLink=document.getElementById('jpJobLink').value.trim(),paymentMethod=document.getElementById('jpPaymentMethod').value,totalCost=reward*slots;
+    if(!title||!description||!reward||!slots)return showToast('প্রয়োজনীয় তথ্য পূরণ করুন','error');
+    if(reward<0.5||slots<1)return showToast('সঠিক পেমেন্ট ও স্লট সংখ্যা দিন','error');
+    const btn=document.getElementById('jpSubmitBtn');btn.disabled=true;btn.innerHTML='<i class="fas fa-spinner fa-spin"></i> Submitting...';
+    try{
+      const imageUrls=await uploadVendorFiles(files,'Job ছবি',8),logoUrl=imageUrls[0]||null;
+      const uid=auth.currentUser?.uid||userProfile.uid,balanceField=paymentMethod==='voucherBalance'?'voucherBalance':'totalBalance';
+      const balanceRef=db.ref(`users/${uid}/walletSummary/${balanceField}`);let newBalance;
+      const balanceResult=await balanceRef.transaction(cur=>{const n=Number(cur||0);if(n<totalCost)return;return n-totalCost;});
+      if(!balanceResult.committed){btn.disabled=false;btn.textContent='Submit Job Post';return showToast(`Insufficient ${paymentMethod} balance`,'error');}
+      newBalance=Number(balanceResult.snapshot.val()||0);userProfile.walletSummary=userProfile.walletSummary||{};userProfile.walletSummary[balanceField]=newBalance;
+      const now=Date.now(),postRef=db.ref('jobPosts').push();
+      await postRef.set({userId:uid,telegramId:userProfile.telegramId||'',affiliateId:userProfile.affiliateId||'',fullName:userProfile.fullName||'',title,description,rules,reward,slots,proofInstructions,logoUrl,imageUrls,jobLink:jobLink||null,totalCost,paymentMethod,paymentStatus:'paid',status:'pending',submittedAt:now});
+      await db.ref('walletTransactions').push({userId:uid,type:'job_post',title:'Job Post Fee',amount:-totalCost,status:'completed',createdAt:now,jobPostId:postRef.key});
+      showToast('Job Post সফলভাবে জমা হয়েছে','success');await renderPage('job-post');
+    }catch(err){showToast('Failed: '+(err.message||err),'error');btn.disabled=false;btn.textContent='Submit Job Post';}
+  };
+
+  // Proof submission: multiple images, and rejected submissions can be submitted again.
+  window.handleJobSubmit = async function(e){
+    e.preventDefault();if(!userProfile||!currentJobId)return;
+    const proof=document.getElementById('jobProofText')?.value.trim()||'',files=document.getElementById('jobProofImages')?.files||[];
+    if(!proof&&!files.length)return showToast('প্রুফের লেখা অথবা অন্তত একটি ছবি দিন','error');
+    const btn=document.getElementById('jobSubmitBtn');btn.disabled=true;btn.innerHTML='<i class="fas fa-spinner fa-spin"></i> Uploading...';
+    try{
+      const uid=auth.currentUser?.uid||userProfile.uid,jobSnap=await db.ref(`microJobs/${currentJobId}`).once('value'),job=jobSnap.val()||{};
+      const existingSnap=await db.ref('jobSubmissions').orderByChild('userId').equalTo(uid).once('value');let existing=null;
+      existingSnap.forEach(c=>{const x=c.val()||{};if(x.jobId===currentJobId&&(!existing||(x.submittedAt||0)>(existing.submittedAt||0)))existing={_key:c.key,...x};});
+      if(existing&&String(existing.status||'').toLowerCase()!=='rejected')throw new Error(existing.status==='approved'?'এই কাজটি ইতিমধ্যে সম্পন্ন হয়েছে':'আপনার প্রুফ যাচাইয়ের অপেক্ষায় আছে');
+      const proofImages=await uploadVendorFiles(files,'প্রুফ ছবি',8),now=Date.now();
+      const payload={userId:uid,telegramId:userProfile.telegramId||'',affiliateId:userProfile.affiliateId||'',fullName:userProfile.fullName||'',jobId:currentJobId,jobTitle:job.title||'',reward:Number(job.reward||0),proof:proof||proofImages.join('\n'),proofImages,status:'pending',submittedAt:now,attempt:Number(existing?.attempt||0)+1,reviewReason:null,adminNote:null};
+      if(existing)await db.ref(`jobSubmissions/${existing._key}`).update(payload);else await db.ref('jobSubmissions').push(payload);
+      showToast(existing?'নতুন প্রুফ আবার জমা হয়েছে':'প্রুফ জমা হয়েছে','success');await renderPage('micro-job');
+    }catch(err){showToast('প্রুফ জমা হয়নি: '+(err.message||err),'error');btn.disabled=false;btn.innerHTML='Submit Proof';}
+  };
+
+  window.renderMicroJobPage = async function(){
+    const jobs=await loadMicroJobs(),uid=auth.currentUser?.uid||userProfile?.uid;
+    const [mySnap,allSnap]=await Promise.all([db.ref('jobSubmissions').orderByChild('userId').equalTo(uid).once('value'),db.ref('jobSubmissions').once('value')]);
+    const mySubs=[],allSubs=[];mySnap.forEach(c=>mySubs.push({_key:c.key,...(c.val()||{})}));allSnap.forEach(c=>allSubs.push({_key:c.key,...(c.val()||{})}));
+    mySubs.sort((a,b)=>(b.submittedAt||0)-(a.submittedAt||0));
+    const latestByJob={};mySubs.forEach(s=>{if(!latestByJob[s.jobId]||(s.submittedAt||0)>(latestByJob[s.jobId].submittedAt||0))latestByJob[s.jobId]=s;});
+    const counts={};allSubs.forEach(s=>{if(String(s.status||'').toLowerCase()==='approved')counts[s.jobId]=(counts[s.jobId]||0)+1;});
+    const available=jobs.filter(j=>Number(j.slots||0)-(counts[j._key]||0)>0&&(!latestByJob[j._key]||String(latestByJob[j._key].status||'').toLowerCase()==='rejected'));
+    const jobCard=job=>{const imgs=jobImages(job),done=counts[job._key]||0,total=Math.max(0,Number(job.slots||0)),left=Math.max(0,total-done),pct=total?Math.min(100,done/total*100):0;const sub=latestByJob[job._key];return `<article class="job-card job-card-premium job-card-progress" onclick="openJobDetails('${safeText(job._key)}')"><div class="job-card-main">${imgs[0]?`<img src="${safeText(imgs[0])}" class="job-card-logo" alt="${safeText(job.title)}" onclick="event.stopPropagation();openJobImagePreview(this.src)">`:`<div class="job-card-logo job-card-placeholder"><i class="fas fa-briefcase"></i></div>`}<div class="job-card-copy"><b>${safeText(job.title||'Micro Job')}</b><strong>৳${Number(job.reward||0).toFixed(2)}</strong><small>${sub?.status==='rejected'?'আগের প্রুফ Reject হয়েছে · আবার করতে পারবেন':'কাজ করে আয় করুন'}</small></div></div><div class="job-progress-label"><span>সম্পন্ন ${done}/${total}</span><span>বাকি ${left}টি</span></div><div class="job-progress-track"><span style="width:${pct}%"></span></div><div class="job-meta"><span><i class="fas fa-users"></i> মোট ${total}টি কাজ</span><span>${formatDateTime(job.createdAt)}</span></div></article>`;};
+    const submittedCards=mySubs.map(sub=>{const approved=sub.status==='approved',rejected=sub.status==='rejected',cls=approved?'submission-approved':rejected?'submission-rejected':'submission-pending',label=approved?'APPROVED':rejected?'REJECTED':'PENDING REVIEW',imgs=Array.isArray(sub.proofImages)?sub.proofImages:[];return `<div class="submitted-job-card ${cls}"><div class="submitted-job-top"><b>${safeText(sub.jobTitle||'Micro Job')}</b><span class="submission-pill">${label}</span></div><div class="submitted-job-meta"><span>Reward: ৳${Number(sub.reward||0).toFixed(2)}</span><span>Submitted: ${formatDateTime(sub.submittedAt)}</span></div>${sub.proof?`<p class="submission-note">${safeText(sub.proof)}</p>`:''}${galleryHtml(imgs,'job-image-gallery proof-image-gallery')}${sub.reviewReason||sub.adminNote?`<p class="submission-note">${safeText(sub.reviewReason||sub.adminNote)}</p>`:''}${rejected?`<button class="btn btn-orange" style="margin-top:9px" onclick="currentJobId='${safeText(sub.jobId)}';navigateTo('job-details')">আবার কাজ করুন</button>`:''}</div>`;}).join('');
+    const totalAvailable=jobs.reduce((n,j)=>n+Math.max(0,Number(j.slots||0)-(counts[j._key]||0)),0),completedTotal=Object.values(counts).reduce((a,b)=>a+b,0);
+    return `<div class="card microjob-hero"><div><h3><i class="fas fa-briefcase"></i> Micro Jobs</h3><p>কাজ সম্পন্ন করে ইনকাম করুন</p></div><div class="microjob-count">${totalAvailable}<small>বাকি কাজ</small></div><div class="microjob-actions"><button onclick="navigateProtected('job-post')"><i class="fas fa-plus"></i> Post Job</button><button onclick="navigateTo('job-history')"><i class="fas fa-history"></i> History</button></div><div class="microjob-summary">মোট সম্পন্ন কাজ: <b>${completedTotal}</b></div></div><h3 class="microjob-section-title">Available Jobs <span>${available.length}</span></h3>${available.length?available.map(jobCard).join(''):'<div class="card empty-state">এই মুহূর্তে নতুন কোনো কাজ নেই।</div>'}<h3 class="microjob-section-title submitted-title">Your Submitted Jobs <span>${mySubs.length}</span></h3>${submittedCards||'<div class="card empty-state">আপনি এখনো কোনো কাজ সাবমিট করেননি।</div>'}`;
+  };
+
+  window.renderJobDetailsPage = async function(){
+    if(!currentJobId)return '<div class="loader"></div>';
+    const snap=await db.ref(`microJobs/${currentJobId}`).once('value'),job=snap.val()||{},imgs=jobImages(job),uid=auth.currentUser?.uid||userProfile?.uid;
+    const subSnap=await db.ref('jobSubmissions').orderByChild('userId').equalTo(uid).once('value');let previous=null;
+    subSnap.forEach(c=>{const x=c.val()||{};if(x.jobId===currentJobId&&(!previous||(x.submittedAt||0)>(previous.submittedAt||0)))previous={_key:c.key,...x};});
+    let submitArea='';
+    if(previous&&['pending','approved'].includes(String(previous.status||'').toLowerCase())){
+      submitArea=`<div class="job-submission-state"><b>${previous.status==='approved'?'✅ কাজ অনুমোদিত হয়েছে':'⏳ প্রুফ যাচাইয়ের অপেক্ষায়'}</b><p>আপনার জমা দেওয়া প্রুফের অবস্থা: ${safeText(statusLabel(previous.status))}</p>${previous.reviewReason||previous.adminNote?`<small>${safeText(previous.reviewReason||previous.adminNote)}</small>`:''}</div>`;
+    }else{
+      submitArea=`<form onsubmit="handleJobSubmit(event)"><div class="form-group"><label>প্রুফ লিখুন</label><textarea id="jobProofText" class="form-control" rows="3" placeholder="কাজের প্রমাণ লিখুন..."></textarea></div><div class="form-group"><label>একাধিক স্ক্রিনশট / ছবি আপলোড করুন</label><input type="file" id="jobProofImages" class="form-control" accept="image/*" multiple onchange="previewSelectedImages(this,'jobProofPreview',8)"><div id="jobProofPreview" class="upload-preview"></div><small>সর্বোচ্চ ৮টি ছবি নির্বাচন করতে পারবেন।</small></div><button type="submit" id="jobSubmitBtn" class="btn btn-orange">Submit Proof</button></form>`;
+    }
+    const openBtn=job.jobLink?`<button class="btn btn-blue" style="margin:12px 0" onclick="openJobLink('${safeText(job.jobLink)}')"><i class="fas fa-external-link-alt"></i> Open Job</button>`:'';
+    const total=Number(job.slots||0),allSub=await db.ref('jobSubmissions').once('value');let done=0;allSub.forEach(c=>{const x=c.val()||{};if(x.jobId===currentJobId&&x.status==='approved')done++;});
+    return `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:15px"><button class="btn-sm btn-orange-outline" onclick="navigateTo('micro-job')" style="width:auto"><i class="fas fa-arrow-left"></i></button><h3 style="color:var(--primary-orange);flex:1">Job Details</h3></div><div class="job-details-heading">${imgs[0]?`<img src="${safeText(imgs[0])}" onclick="openJobImagePreview(this.src)" alt="">`:''}<div><b>${safeText(job.title||'Micro Job')}</b><strong>৳${Number(job.reward||0).toFixed(2)}</strong><small>সম্পন্ন ${done}/${total} · বাকি ${Math.max(0,total-done)}টি</small></div></div>${galleryHtml(imgs)}${openBtn}<h4 class="job-detail-title">কাজের বিবরণ</h4><div class="job-rules-box">${safeText(job.description||'বিবরণ দেওয়া হয়নি')}</div>${job.rules?`<h4 class="job-detail-title">নির্দেশনা ও নিয়মাবলি</h4><div class="job-rules-box">${safeText(job.rules)}</div>`:''}<h4 class="job-detail-title">প্রুফ সাবমিটের নির্দেশনা</h4><p class="job-proof-instruction">${safeText(job.proofInstructions||'কাজের প্রমাণ লিখুন অথবা স্ক্রিনশট দিন।')}</p>${previous?.status==='rejected'?`<div class="job-rejected-note">আগের প্রুফ Reject হয়েছে। সংশোধন করে নতুন প্রুফ জমা দিন। ${safeText(previous.reviewReason||previous.adminNote||'')}</div>`:''}${submitArea}</div>`;
+  };
+
+  // Job poster can review submissions for jobs they own.
+  window.reviewPosterJobProof = async function(submissionId,decision){
+    if(!['approved','rejected'].includes(decision))return;
+    const uid=auth.currentUser?.uid||userProfile?.uid;if(!uid)return showToast('লগইন প্রয়োজন','error');
+    const ref=db.ref(`jobSubmissions/${submissionId}`),snap=await ref.once('value'),sub=snap.val();if(!sub)return showToast('প্রুফ পাওয়া যায়নি','error');
+    const jobSnap=await db.ref(`microJobs/${sub.jobId}`).once('value'),job=jobSnap.val()||{};
+    if(String(job.createdBy||job.userId||job.ownerId||'')!==String(uid))return showToast('এই জবের মালিক আপনি নন','error');
+    if(!confirm(decision==='approved'?'এই প্রুফ Approve করবেন? পেমেন্ট ইউজারের ব্যালেন্সে যোগ হবে।':'এই প্রুফ Reject করবেন?'))return;
+    try{
+      const tx=await ref.child('status').transaction(cur=>cur==='pending'?decision:undefined);
+      if(!tx.committed)return showToast('এই প্রুফ ইতিমধ্যে Review করা হয়েছে','error');
+      const now=Date.now(),reward=Number(sub.reward||job.reward||0);
+      await ref.update({reviewedAt:now,reviewedBy:uid,reviewReason:decision==='approved'?'Job poster approved':'Job poster rejected'});
+      if(decision==='approved'){
+        const workerId=sub.userId;if(!workerId)throw new Error('ইউজার আইডি পাওয়া যায়নি');
+        const balRef=db.ref(`users/${workerId}/walletSummary/totalBalance`),balTx=await balRef.transaction(cur=>Number(cur||0)+reward);
+        if(!balTx.committed)throw new Error('ইউজারের ব্যালেন্স আপডেট হয়নি');
+        await db.ref(`users/${workerId}/balance`).set(Number(balTx.snapshot.val()||0));
+        await db.ref('walletTransactions').push({userId:workerId,type:'job_reward',title:'Micro Job Reward',amount:reward,status:'completed',createdAt:now,jobId:sub.jobId,submissionId});
+      }
+      showToast(decision==='approved'?'প্রুফ Approve হয়েছে':'প্রুফ Reject হয়েছে','success');await renderPage('job-post');
+    }catch(err){
+      if(decision==='approved')await ref.child('status').set('pending').catch(()=>{});
+      showToast('আপডেট করা যায়নি: '+(err.message||err),'error');
+    }
+  };
+
+  // Complete income history from both ledger collections and approved earning records.
+  window.getWalletLedgerData = async function(){
+    const ids=[auth.currentUser?.uid,userProfile?.uid,tgUser?.id,userProfile?.telegramId,userProfile?.affiliateId].filter(v=>v!==undefined&&v!==null&&String(v).trim()!=='').map(String);
+    const idSet=new Set(ids);if(!idSet.size)return {transactions:[],submissions:[],withdrawals:[],referrals:[]};
+    const readAll=async path=>{try{const snap=await db.ref(path).once('value'),rows=[];snap.forEach(c=>rows.push({_key:c.key,...(c.val()||{})}));return rows;}catch(e){console.warn('Income source read failed:',path,e);return [];}};
+    const [wallet,legacy,submissions,referrals,withdrawals]=await Promise.all([readAll('walletTransactions'),readAll('transactions'),readAll('jobSubmissions'),readAll('referrals'),readAll('withdrawRequests')]);
+    const belongs=x=>[x.userId,x.uid,x.userUid,x.memberId,x.telegramId,x.affiliateId,x.referrerUserId].some(v=>v!==undefined&&v!==null&&idSet.has(String(v)));
+    const tx=[];
+    [...wallet.map(x=>({...x,_source:'wallet'})),...legacy.map(x=>({...x,_source:'legacy'}))].filter(belongs).forEach(x=>tx.push(x));
+    const mineSubs=submissions.filter(belongs);
+    mineSubs.filter(x=>['approved','completed','paid'].includes(String(x.status||'').toLowerCase())&&Number(x.reward||x.amount||0)>0).forEach(x=>{
+      const amount=Number(x.reward||x.amount||0),stamp=Number(x.approvedAt||x.reviewedAt||x.completedAt||x.submittedAt||x.createdAt||0);
+      const found=tx.some(t=>String(t.userId||t.uid||'')===String(x.userId||x.uid||'')&&Number(t.amount||0)===amount&&(['job_reward','micro_job','micro_job_reward','job_reward_income'].includes(String(t.type||'').toLowerCase())||t.submissionId===x._key)&&Math.abs(Number(t.createdAt||0)-stamp)<86400000);
+      if(!found)tx.push({_key:'submission_'+x._key,type:'job_reward',title:x.jobTitle||'Micro Job Reward',amount,status:x.status,createdAt:stamp,userId:x.userId,_source:'jobSubmission'});
+    });
+    referrals.filter(x=>idSet.has(String(x.referrerUserId||''))&&(x.bonusPaid===true||x.bonusPaid==='true')).forEach(x=>{
+      const amount=Number(x.bonus||appSettings.referralBonus||0),stamp=Number(x.verifiedAt||x.createdAt||0);if(amount<=0)return;
+      if(!tx.some(t=>String(t.type||'').toLowerCase()==='referral_bonus'&&(t.referralId===x._key||Number(t.amount||0)===amount&&Math.abs(Number(t.createdAt||0)-stamp)<86400000)))tx.push({_key:'referral_'+x._key,type:'referral_bonus',title:'Referral Bonus',amount,status:'completed',createdAt:stamp,userId:userProfile?.uid,_source:'referralRecord'});
+    });
+    // Remove only exact cross-ledger duplicates; distinct payments with the same amount remain visible.
+    const seen=new Set(),deduped=[];
+    tx.forEach(t=>{const sig=[String(t.userId||t.uid||''),String(t.type||t.transactionType||''),Number(t.amount||0),Number(t.createdAt||0),String(t.referenceId||t.submissionId||t.jobId||t.referralId||''),String(t.title||'')].join('|');if(seen.has(sig))return;seen.add(sig);deduped.push(t);});
+    deduped.sort((a,b)=>Number(b.createdAt||0)-Number(a.createdAt||0));
+    return {transactions:deduped,submissions:mineSubs,withdrawals:withdrawals.filter(belongs),referrals:referrals.filter(x=>idSet.has(String(x.referrerUserId||'')))};
+  };
+  window.renderIncomeHistoryPage = async function(){
+    const {transactions}=await getWalletLedgerData();
+    const labels={ad:'বিজ্ঞাপন দেখে আয়',ad_view:'বিজ্ঞাপন দেখে আয়',adview:'বিজ্ঞাপন দেখে আয়',ad_reward:'বিজ্ঞাপন দেখে আয়',micro_job:'মাইক্রো জব থেকে আয়',job_reward:'মাইক্রো জব থেকে আয়',micro_job_reward:'মাইক্রো জব থেকে আয়',referral:'রেফারেল কমিশন',referral_bonus:'রেফারেল কমিশন',target_bonus:'টার্গেট বোনাস',welcome_bonus:'ওয়েলকাম বোনাস',signup_bonus:'রেজিস্ট্রেশন বোনাস',salary:'মাসিক আয়',commission:'কমিশন',reselling_profit:'রিসেলিং লাভ',product_profit:'প্রোডাক্ট বিক্রির লাভ',task_reward:'টাস্ক সম্পন্ন করার আয়',affiliate_commission:'অ্যাফিলিয়েট কমিশন'};
+    const incomes=transactions.filter(t=>Number(t.amount||t.credit||t.earning||0)>0&&!['rejected','cancelled','failed'].includes(String(t.status||'').toLowerCase()));
+    const rows=incomes.map(t=>{const amount=Number(t.amount||t.credit||t.earning||0),type=String(t.type||t.transactionType||t.category||'').replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().replace(/[ -]/g,'_'),source=t.sourceTitle||t.incomeSource||t.sourceName||t.jobTitle||t.taskTitle||t.offerTitle||t.adTitle||t.reason||labels[type]||t.title||t.source||t.category||'অন্যান্য ইনকাম',title=t.title&&!/^income$/i.test(t.title)?t.title:source,details=[t.description,t.referenceId?`রেফারেন্স: ${t.referenceId}`:'',t.jobId?`Job ID: ${t.jobId}`:''].filter(Boolean).join(' · ');return `<div class="history-item"><div class="history-info"><div class="history-title">${safeText(title)}</div><span class="history-source"><i class="fas fa-arrow-trend-up"></i> আয়ের উৎস: ${safeText(source)}</span><div class="history-meta">${formatDateTime(t.createdAt)} · ${safeText(statusLabel(t.status||'completed'))}${details?' · '+safeText(details):''}</div></div><div class="history-amount positive">+৳${amount.toFixed(2)}</div></div>`;}).join('');
+    return `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:15px"><button class="btn-sm btn-orange-outline" onclick="navigateTo('wallet')" style="width:auto"><i class="fas fa-arrow-left"></i></button><h3 style="color:var(--primary-orange)">All Income History</h3></div><p style="font-size:12px;color:#888;margin-bottom:12px">Ad Views, Micro Job, Referral, Target Bonus, Commission এবং অন্যান্য সব জমা ইনকাম।</p><div class="income-history-list">${rows||'<div style="text-align:center;padding:30px;color:#999"><i class="fas fa-inbox" style="font-size:40px;margin-bottom:10px"></i><p>এখনো কোনো ইনকাম রেকর্ড নেই।</p></div>'}</div></div>`;
+  };
+
+})();
+
+</script>
+
+<style id="leadlife-user-fixes-v3">
+.history-source{display:block;color:#17845c;font-size:11px;font-weight:700;margin-top:4px}
+.history-details{font-size:11px;color:#77818b;line-height:1.55;margin-top:4px;overflow-wrap:anywhere}
+.smm-total-cost{display:flex;justify-content:space-between;align-items:center;padding:13px 14px;margin:12px 0 16px;border-radius:12px;background:linear-gradient(120deg,#fff1e8,#fff8ef);border:1px solid #ffd8c2;color:#a94717;font-weight:700}
+.smm-total-cost strong{font-size:21px;color:#e85b22}
+.balance-recharge-page .payment-number-box{padding:15px;border-radius:13px;background:#eef7ff;border:1px solid #d6eaff;margin:14px 0;color:#155a91}
+.balance-recharge-page .payment-number-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.balance-recharge-page .payment-number-row b{font-size:20px;letter-spacing:1px;color:#123e69}
+.balance-recharge-page .copy-number-btn{border:0;border-radius:9px;padding:9px 12px;background:#1769aa;color:#fff;font-weight:700}
+.withdraw-success-overlay{position:fixed;inset:0;z-index:99999;background:rgba(12,25,42,.72);display:flex;align-items:center;justify-content:center;padding:18px;backdrop-filter:blur(5px)}
+.withdraw-success-card{width:min(100%,440px);max-height:90vh;overflow:auto;border-radius:22px;background:#fff;box-shadow:0 24px 70px rgba(0,0,0,.28);text-align:center;padding:24px 20px}
+.withdraw-success-icon{width:76px;height:76px;margin:0 auto 12px;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:36px;background:linear-gradient(135deg,#13b981,#087b61);box-shadow:0 8px 22px rgba(19,185,129,.25)}
+.withdraw-success-card h2{margin:0;color:#087b61;font-size:25px}.withdraw-success-card .success-sub{color:#78838e;font-size:13px;margin:7px 0 17px}
+.withdraw-detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px;text-align:left}
+.withdraw-detail-cell{padding:11px;border-radius:11px;background:#f3f7fa;min-width:0}.withdraw-detail-cell small{display:block;color:#84909b;font-size:10px;margin-bottom:4px}.withdraw-detail-cell b{display:block;color:#243447;font-size:13px;overflow-wrap:anywhere}
+.withdraw-success-amount{font-size:28px;font-weight:900;color:#0b936d;margin:8px 0 15px}
+@media(max-width:360px){.withdraw-detail-grid{grid-template-columns:1fr}}
+</style>
+<script id="leadlife-user-fixes-v3-script">
+(function(){
+  const esc=v=>typeof ve==='function'?ve(String(v??'')):String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const uidValues=()=>[auth.currentUser?.uid,userProfile?.uid,tgUser?.id,userProfile?.telegramId,userProfile?.affiliateId,userProfile?.referralCode].filter(v=>v!==undefined&&v!==null&&String(v).trim()!=='').map(String);
+  const uniq=a=>[...new Set(a)];
+  const when=v=>{if(v===undefined||v===null||v==='')return 'N/A';let d;if(typeof v==='number'||/^\d+$/.test(String(v))) {let n=Number(v);if(n>0&&n<1e12)n*=1000;d=new Date(n);}else d=new Date(v);return Number.isNaN(d.getTime())?'N/A':d.toLocaleString('en-BD',{timeZone:'Asia/Dhaka',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true});};
+  const typeKey=x=>String(x||'').replace(/([a-z])([A-Z])/g,'$1_$2').toLowerCase().replace(/[\s-]+/g,'_');
+  const typeNames={ad:'বিজ্ঞাপন দেখে আয়',ad_view:'বিজ্ঞাপন দেখে আয়',adview:'বিজ্ঞাপন দেখে আয়',ad_reward:'বিজ্ঞাপন দেখে আয়',advertisement_reward:'বিজ্ঞাপন দেখে আয়',micro_job:'মাইক্রো জব থেকে আয়',job_reward:'মাইক্রো জব থেকে আয়',micro_job_reward:'মাইক্রো জব থেকে আয়',referral:'রেফারেল কমিশন',referral_bonus:'রেফারেল কমিশন',target_bonus:'টার্গেট বোনাস',welcome_bonus:'ওয়েলকাম বোনাস',signup_bonus:'রেজিস্ট্রেশন বোনাস',salary:'মাসিক আয়',commission:'কমিশন',reselling_profit:'রিসেলিং লাভ',resell_profit:'রিসেলিং লাভ',product_profit:'প্রোডাক্ট বিক্রির লাভ',task_reward:'টাস্ক সম্পন্ন করার আয়',affiliate_commission:'অ্যাফিলিয়েট কমিশন',digital_product_sale:'ডিজিটাল প্রোডাক্ট বিক্রির আয়',smm_commission:'SMM কমিশন',job_post:'জব পোস্ট ফি',offer_order:'Drive Offer অর্ডার',recharge:'মোবাইল রিচার্জ',product_order:'প্রোডাক্ট অর্ডার',smm_order:'SMM অর্ডার',withdraw:'উইথড্র রিকোয়েস্ট',withdraw_fee:'উইথড্র ফি'};
+  const currentIds=()=>{const ids=uidValues();return uniq([...ids,...ids.filter(x=>/^\d+$/.test(x)).map(x=>'tg_'+x)]);};
+  const belongs=x=>{const ids=currentIds();return ['userId','uid','userUid','memberId','telegramId','affiliateId','referrerUserId','accountId','user_id','userid'].some(k=>x?.[k]!==undefined&&x?.[k]!==null&&ids.includes(String(x[k])));};
+  async function readAll(path){try{const snap=await db.ref(path).once('value'),rows=[];snap.forEach(c=>rows.push({_key:c.key,...(c.val()||{})}));return {rows,ok:true};}catch(e){console.warn('[LEAD LIFE history] full read blocked:',path,e?.message||e);return {rows:[],ok:false};}}
+  async function readUserRows(path){
+    const full=await readAll(path),map=new Map();full.rows.filter(belongs).forEach(x=>map.set(x._key,x));
+    const ids=currentIds();
+    // Indexed lookups cover older records whose owner field differs from the current auth key.
+    const fields=['userId','uid','telegramId','affiliateId'];
+    if(!map.size){
+      const queries=[];
+      for(const id of ids)for(const field of fields)queries.push((async()=>{try{const snap=await db.ref(path).orderByChild(field).equalTo(id).once('value');snap.forEach(c=>map.set(c.key,{_key:c.key,...(c.val()||{})}));}catch(e){}})());
+      await Promise.all(queries);
+    }
+    // Some older builds stored the ledger under the member record itself.
+    if(!map.size&&['walletTransactions','transactions'].includes(path))for(const id of ids){
+      for(const child of ['walletTransactions','transactions','incomeHistory','transactionHistory']){
+        try{const snap=await db.ref(`users/${id}/${child}`).once('value');snap.forEach(c=>map.set(`${id}_${child}_${c.key}`,{_key:c.key,...(c.val()||{}),userId:id,_sourcePath:`users/${id}/${child}`}));}catch(e){}
+      }
+    }
+    return [...map.values()];
+  }
+  window.getWalletLedgerData=async function(){
+    const ids=currentIds();if(!ids.length)return {transactions:[],submissions:[],withdrawals:[],referrals:[],sources:[]};
+    const paths=['walletTransactions','transactions','withdrawRequests','voucherRequests','rechargeBalanceRequests','rechargeRequests','offerOrders','productOrders','smmOrders','resellOrders','jobSubmissions'];
+    const groups=await Promise.all(paths.map(readUserRows));
+    const byPath={};paths.forEach((p,i)=>byPath[p]=groups[i]);
+    let tx=[...byPath.walletTransactions.map(x=>({...x,_source:'walletTransactions'})),...byPath.transactions.map(x=>({...x,_source:'transactions'}))];
+    const mineSubs=byPath.jobSubmissions;
+    mineSubs.filter(x=>['approved','completed','paid'].includes(String(x.status||'').toLowerCase())&&Number(x.reward??x.amount??0)>0).forEach(x=>{
+      const amount=Number(x.reward??x.amount??0),stamp=Number(x.approvedAt||x.reviewedAt||x.completedAt||x.submittedAt||x.createdAt||0);
+      const found=tx.some(t=>String(t.submissionId||'')===String(x._key)||String(t.jobId||'')===String(x.jobId||'')&&Math.abs(Number(t.amount||0)-amount)<.001&&['job_reward','micro_job','micro_job_reward','job_reward_income'].includes(typeKey(t.type)));
+      if(!found)tx.push({_key:'jobsubmission_'+x._key,type:'job_reward',title:x.jobTitle||'Micro Job Reward',jobTitle:x.jobTitle,jobId:x.jobId,amount,status:x.status,createdAt:stamp,userId:x.userId,submissionId:x._key,_source:'jobSubmissions'});
+    });
+    const referrals=await readUserRows('referrals');
+    referrals.filter(x=>x.bonusPaid===true||x.bonusPaid==='true').forEach(x=>{const amount=Number(x.bonus||appSettings?.referralBonus||0),stamp=Number(x.verifiedAt||x.createdAt||0);if(amount>0&&!tx.some(t=>String(t.referralId||'')===String(x._key)))tx.push({_key:'referral_'+x._key,type:'referral_bonus',title:'Referral Bonus',amount,status:'completed',createdAt:stamp,userId:x.referrerUserId||userProfile?.uid,referralId:x._key,_source:'referrals'});});
+    // Surface completed order/payment requests as transaction history even if older code omitted a ledger entry.
+    const extraMap={withdrawRequests:'withdraw',voucherRequests:'voucher_recharge',rechargeBalanceRequests:'recharge_balance',rechargeRequests:'mobile_recharge',offerOrders:'offer_order',productOrders:'product_order',smmOrders:'smm_order',resellOrders:'resell_order'};
+    Object.entries(extraMap).forEach(([path,type])=>byPath[path].forEach(x=>{
+      const existing=tx.some(t=>t.withdrawRequestId===x._key||t.orderId===x._key||t.requestId===x._key||t.referenceId===x._key);
+      if(existing)return;
+      const amount=Number(x.amount??x.totalPrice??x.totalCost??x.price??0),negative=['withdraw','offer_order','product_order','smm_order','resell_order'].includes(type);
+      tx.push({_key:path+'_'+x._key,type,title:x.title||x.taskName||x.productName||x.method||type.replace(/_/g,' '),amount:negative?-Math.abs(amount):amount,status:x.status||x.paymentStatus||'pending',createdAt:x.requestedAt||x.orderedAt||x.submittedAt||x.createdAt||0,method:x.method||x.paymentMethod,accountNumber:x.accountNumber||x.senderPhone,orderId:x.orderId||x._key,description:x.description||x.targetLink||x.transactionId,_source:path});
+    }));
+    const seen=new Set();tx=tx.filter(t=>{const sig=[String(t.userId||t.uid||''),typeKey(t.type||t.transactionType),Number(t.amount??t.credit??t.earning??0),Number(t.createdAt||t.approvedAt||t.orderedAt||0),String(t.referenceId||t.submissionId||t.jobId||t.referralId||t.withdrawRequestId||t.orderId||t._key||'')].join('|');if(seen.has(sig))return false;seen.add(sig);return true;});
+    tx.sort((a,b)=>Number(b.createdAt||b.approvedAt||b.orderedAt||0)-Number(a.createdAt||a.approvedAt||a.orderedAt||0));
+    return {transactions:tx,submissions:mineSubs,withdrawals:byPath.withdrawRequests,referrals,sources:paths.map((p,i)=>({path:p,count:groups[i].length}))};
+  };
+  function txTitle(t){const type=typeKey(t.type||t.transactionType||t.category),source=t.sourceTitle||t.incomeSource||t.sourceName||t.jobTitle||t.taskTitle||t.offerTitle||t.adTitle||t.productName||t.serviceName||t.reason||typeNames[type]||t.source||t.category||'অন্যান্য';return {type,source,title:t.title&&!/^income$/i.test(t.title)?t.title:(typeNames[type]||source)};}
+  window.renderIncomeHistoryPage=async function(){
+    let data;try{data=await window.getWalletLedgerData();}catch(e){return `<div class="card"><h3>Income History</h3><p>হিস্ট্রি লোড করা যায়নি: ${esc(e.message||e)}</p><button class="btn btn-orange" onclick="renderPage('income-history')">আবার চেষ্টা করুন</button></div>`;}
+    const rows=data.transactions.filter(t=>Number(t.amount??t.credit??t.earning??t.reward??t.profit??0)>0&&!['rejected','cancelled','failed','pending'].includes(String(t.status||'completed').toLowerCase())).map(t=>{const a=Number(t.amount??t.credit??t.earning??t.reward??t.profit??0),x=txTitle(t),details=[t.description,t.jobId?`Job ID: ${t.jobId}`:'',t.orderId?`Order ID: ${t.orderId}`:'',t.referenceId?`রেফারেন্স: ${t.referenceId}`:'',t.submissionId?`Submission: ${t.submissionId}`:''].filter(Boolean).join(' · ');return `<article class="history-item"><div class="history-info"><div class="history-title">${esc(x.title)}</div><span class="history-source">আয়ের উৎস: ${esc(x.source)}</span><div class="history-details">${esc(details||('Transaction Type: '+x.type))}</div><div class="history-meta">${esc(when(t.createdAt||t.approvedAt||t.completedAt||t.orderedAt||t.timestamp||t.date))} · ${esc(t.status||'completed')}</div></div><div class="history-amount positive">+৳${a.toFixed(2)}</div></article>`;}).join('');
+    return `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:14px"><button class="btn-sm btn-orange-outline" onclick="navigateTo('wallet')" style="width:auto"><i class="fas fa-arrow-left"></i></button><h3 style="color:var(--primary-orange)">Income History</h3></div><p style="font-size:12px;color:#888;margin-bottom:12px">প্রতিটি ইনকামের উৎস, পরিমাণ, তারিখ ও বিস্তারিত তথ্য</p>${rows||'<div style="text-align:center;padding:25px;color:#999"><i class="fas fa-inbox" style="font-size:38px;margin-bottom:10px"></i><p>কোনো সম্পন্ন ইনকাম রেকর্ড পাওয়া যায়নি। Firebase Database Rules-এ walletTransactions ও transactions পড়ার অনুমতি আছে কি না যাচাই করুন।</p><button class="btn btn-orange" onclick="renderPage(\'income-history\')">Refresh</button></div>'}</div>`;
+  };
+  window.renderTransactionHistoryPage=async function(){
+    let data;try{data=await window.getWalletLedgerData();}catch(e){return `<div class="card">Transaction History লোড করা যায়নি: ${esc(e.message||e)}</div>`;}
+    const rows=data.transactions.map(t=>{const n=Number(t.amount??t.totalPrice??t.totalCost??0),pos=n>0,x=txTitle(t),meta=[t.method||t.paymentMethod,t.accountNumber||t.senderPhone,t.orderId?`Order: ${t.orderId}`:'',t.description].filter(Boolean).join(' · ');return `<article class="history-item"><div class="history-info"><div class="history-title">${esc(t.title||x.title||x.type)}</div><span class="history-source">ধরন: ${esc(typeNames[x.type]||x.type||'লেনদেন')}</span><div class="history-details">${esc(meta||x.source)}</div><div class="history-meta">${esc(when(t.createdAt||t.requestedAt||t.orderedAt||t.submittedAt||t.timestamp))} · ${esc(t.status||'completed')}</div></div><div class="history-amount ${pos?'positive':'negative'}">${pos?'+':'−'}৳${Math.abs(n).toFixed(2)}</div></article>`;}).join('');
+    return `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:14px"><button class="btn-sm btn-orange-outline" onclick="navigateTo('wallet')" style="width:auto"><i class="fas fa-arrow-left"></i></button><h3 style="color:var(--primary-orange)">Transaction History</h3></div><p style="font-size:12px;color:#888;margin-bottom:12px">ইনকাম, অর্ডার, রিচার্জ, উইথড্র ও অন্যান্য লেনদেন</p>${rows||'<div style="text-align:center;padding:25px;color:#999"><i class="fas fa-inbox" style="font-size:38px;margin-bottom:10px"></i><p>কোনো Transaction পাওয়া যায়নি।</p></div>'}</div>`;
+  };
+
+  // Micro-job progress is based only on unique workers with approved submissions.
+  window.renderMicroJobPage=async function(){
+    const uid=String(auth.currentUser?.uid||userProfile?.uid||tgUser?.id||'');
+    const jobs=await loadMicroJobs();let all=[];
+    try{const snap=await db.ref('jobSubmissions').once('value');snap.forEach(c=>all.push({_key:c.key,...(c.val()||{})}));}
+    catch(e){for(const job of jobs){try{const snap=await db.ref('jobSubmissions').orderByChild('jobId').equalTo(job._key).once('value');snap.forEach(c=>all.push({_key:c.key,...(c.val()||{})}));}catch(err){console.warn('Job progress read failed',job._key,err);}}}
+    const mine=all.filter(x=>String(x.userId||x.uid||'')===uid).sort((a,b)=>Number(b.submittedAt||0)-Number(a.submittedAt||0));
+    const latestMine={};mine.forEach(x=>{if(!latestMine[x.jobId])latestMine[x.jobId]=x;});
+    const approvedByJob={};const uniqueApproved=new Set();
+    all.forEach(x=>{if(String(x.status||'').toLowerCase()!=='approved')return;const worker=String(x.userId||x.uid||x.affiliateId||x.telegramId||x._key);const key=String(x.jobId||'')+'|'+worker;if(uniqueApproved.has(key))return;uniqueApproved.add(key);approvedByJob[x.jobId]=(approvedByJob[x.jobId]||0)+1;});
+    const cards=jobs.map(job=>{const total=Math.max(0,Number(job.slots||job.totalSlots||job.totalJobs||0)),done=Math.min(total,approvedByJob[job._key]||0),left=Math.max(0,total-done),pct=total?Math.min(100,done/total*100):0,latest=latestMine[job._key],status=String(latest?.status||'').toLowerCase();if(!total||!left||status==='pending'||status==='approved')return '';if(status==='rejected'||!latest||status===''){}else return '';const pics=Array.isArray(job.imageUrls)?job.imageUrls:(job.images||[]),image=job.logoUrl||job.imageUrl||pics[0]||'';return `<article class="job-card job-card-premium job-card-progress" onclick="openJobDetails('${esc(job._key)}')"><div class="job-card-main">${image?`<img src="${esc(image)}" class="job-card-logo" alt="" onclick="event.stopPropagation();openJobImagePreview(this.src)">`:'<div class="job-card-logo job-card-placeholder"><i class="fas fa-briefcase"></i></div>'}<div class="job-card-copy"><b>${esc(job.title||'Micro Job')}</b><strong>৳${Number(job.reward||0).toFixed(2)}</strong><small>${status==='rejected'?'আগের প্রুফ Reject হয়েছে · আবার জমা দিতে পারবেন':'কাজ সম্পন্ন করে আয় করুন'}</small></div></div><div class="job-progress-label"><span>সম্পন্ন: <b>${done}</b> / ${total}</span><span>বাকি: <b>${left}</b></span></div><div class="job-progress-track"><span style="width:${pct.toFixed(1)}%"></span></div><div class="job-meta"><span><i class="fas fa-list-check"></i> মোট কাজ: ${total}</span><span>${pct.toFixed(0)}% সম্পন্ন</span></div></article>`;}).filter(Boolean).join('');
+    return `<div class="card microjob-hero"><div><h3><i class="fas fa-briefcase"></i> Micro Jobs</h3><p>কাজ সম্পন্ন করে ইনকাম করুন</p></div><div class="microjob-actions"><button onclick="navigateProtected('job-post')"><i class="fas fa-plus"></i> Post Job</button><button onclick="navigateTo('job-history')"><i class="fas fa-clipboard-list"></i> Job Submit History</button></div></div><h3 class="microjob-section-title">Available Jobs <span>${(cards.match(/<article/g)||[]).length}</span></h3>${cards||'<div class="card empty-state">এই মুহূর্তে নতুন কোনো কাজ নেই।</div>'}`;
+  };
+
+  // SMM order: live total cost directly below the order form.
+  window.renderSmmOrderPage=async function(){
+    if(!currentSmmTaskId)return '<div class="loader"></div>';
+    const snap=await db.ref(`smmTasks/${currentSmmTaskId}`).once('value'),task=snap.val()||{},price=Number(task.pricePerUnit||0),min=Math.max(1,Number(task.minQuantity||1));
+    const logo=task.logoUrl?`<img src="${esc(task.logoUrl)}" style="width:80px;height:80px;border-radius:16px;object-fit:cover">`:`<div style="width:80px;height:80px;border-radius:16px;background:${getPlatformColor(task.platform)};display:inline-flex;align-items:center;justify-content:center;color:white;font-size:32px"><i class="fas ${getPlatformIcon(task.platform)}"></i></div>`;
+    return `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:15px"><button class="btn-sm btn-orange-outline" onclick="navigateTo('smm-work')" style="width:auto"><i class="fas fa-arrow-left"></i></button><h3 style="color:var(--primary-orange);flex:1">Order SMM Service</h3></div><div style="text-align:center;margin-bottom:20px">${logo}<h4 style="margin-top:10px;font-size:17px">${esc(task.name||'SMM Service')}</h4><p style="font-size:13px;color:#777">${esc(task.description||'')}</p><p style="font-size:22px;font-weight:800;color:var(--primary-orange);margin-top:8px">৳${price.toFixed(2)}/unit</p></div><form onsubmit="handleSmmOrderSubmit(event)"><div class="form-group"><label>Target Link (Profile/Post/Video URL)</label><input type="url" id="smmTargetLink" class="form-control" placeholder="https://..." required></div><div class="form-group"><label>Quantity (Min: ${min})</label><input type="number" id="smmQuantity" class="form-control" min="${min}" step="1" placeholder="Enter quantity" required oninput="updateSmmTotalCost()"></div><div class="form-group"><label>Payment Method</label><div class="payment-options"><div class="payment-option active" data-method="totalBalance" onclick="selectSmmPayment('totalBalance')"><i class="fas fa-wallet"></i> Main Balance<div class="small-label">৳${Number(userProfile?.walletSummary?.totalBalance||0).toFixed(2)}</div></div><div class="payment-option" data-method="voucherBalance" onclick="selectSmmPayment('voucherBalance')"><i class="fas fa-ticket-alt"></i> Voucher<div class="small-label">৳${Number(userProfile?.walletSummary?.voucherBalance||0).toFixed(2)}</div></div></div><input type="hidden" id="smmPaymentMethod" value="totalBalance"></div><button type="submit" id="smmOrderBtn" class="btn btn-orange">Place Order</button></form><div class="smm-total-cost"><span><i class="fas fa-calculator"></i> Total Cost</span><strong id="smmTotalCost">৳0.00</strong></div><input type="hidden" id="smmUnitPrice" value="${price}"></div>`;
+  };
+  window.updateSmmTotalCost=function(){const q=Math.max(0,Number(document.getElementById('smmQuantity')?.value||0)),p=Number(document.getElementById('smmUnitPrice')?.value||0),el=document.getElementById('smmTotalCost');if(el)el.textContent='৳'+(q*p).toFixed(2);};
+  const oldSelectSmm=window.selectSmmPayment;window.selectSmmPayment=function(method){if(typeof oldSelectSmm==='function')oldSelectSmm(method);else{document.querySelectorAll('.payment-option').forEach(x=>x.classList.toggle('active',x.dataset.method===method));const el=document.getElementById('smmPaymentMethod');if(el)el.value=method;}};
+
+  // Voucher and recharge balance requests are full pages, not modal popups.
+  const payNumber='01986852511';
+  window.copyPaymentNumber=function(){if(typeof copyToClipboard==='function')copyToClipboard(payNumber,'পেমেন্ট নম্বর কপি হয়েছে');else if(navigator.clipboard)navigator.clipboard.writeText(payNumber).then(()=>showToast('নম্বর কপি হয়েছে','success'));};
+  function balanceRequestPage(kind){const voucher=kind==='voucher-recharge',title=voucher?'Voucher Balance যোগ করুন':'Recharge Balance যোগ করুন',phoneId=voucher?'voucherPhone':'rcBalPhone',trxId=voucher?'voucherTrxId':'rcBalTrxId',amountId=voucher?'voucherAmount':'rcBalAmount',submitId=voucher?'voucherSubmitBtn':'rcBalSubmitBtn',handler=voucher?'handleVoucherSubmit':'handleRechargeBalanceSubmit';return `<div class="card balance-recharge-page"><div style="display:flex;align-items:center;gap:10px;margin-bottom:15px"><button class="btn-sm btn-orange-outline" onclick="navigateTo('wallet')" style="width:auto"><i class="fas fa-arrow-left"></i></button><h3 style="color:var(--primary-orange)">${title}</h3></div><div class="payment-number-box"><div style="font-size:12px;margin-bottom:7px">পেমেন্ট নম্বর · Send Money</div><div class="payment-number-row"><b>${payNumber}</b><button type="button" class="copy-number-btn" onclick="copyPaymentNumber()"><i class="fas fa-copy"></i> Copy</button></div><p style="font-size:12px;margin:9px 0 0">পেমেন্ট সম্পন্ন করে নিচের ফর্ম পূরণ করুন।</p></div><form onsubmit="${handler}(event)"><div class="form-group"><label>আপনার নাম্বার (যে নাম্বার দিয়ে পাঠিয়েছেন)</label><input type="tel" id="${phoneId}" class="form-control" placeholder="01XXXXXXXXX" required></div><div class="form-group"><label>Transaction ID</label><input type="text" id="${trxId}" class="form-control" placeholder="Enter TrxID" required></div><div class="form-group"><label>Amount (৳)</label><input type="number" id="${amountId}" class="form-control" min="10" placeholder="Enter amount" required></div><button type="submit" id="${submitId}" class="btn btn-orange">Submit Request</button></form></div>`;}
+  const oldWallet=window.renderWalletPage;window.renderWalletPage=function(){let h=oldWallet.apply(this,arguments);h=h.replace(/onclick="openVoucherModal\(\)"/g,"onclick=\"navigateTo('voucher-recharge')\"").replace(/onclick="openRechargeBalanceModal\(\)"/g,"onclick=\"navigateTo('recharge-balance')\"");return h;};
+  window.openVoucherModal=function(){navigateTo('voucher-recharge');};window.openRechargeBalanceModal=function(){navigateTo('recharge-balance');};
+  const priorRender=window.renderPage;window.renderPage=async function(page,...args){if(page==='voucher-recharge'||page==='recharge-balance'){currentPage=page;const c=document.getElementById('app-container');if(c)c.innerHTML=balanceRequestPage(page);document.querySelectorAll('.nav-item').forEach(n=>n.classList.remove('active'));return;}return priorRender.apply(this,[page,...args]);};
+
+  // Withdrawal confirmation is a detailed, colourful success popup.
+  window.handleWithdrawSubmit=async function(e){
+    e.preventDefault();if(!userProfile)return;
+    if(userProfile.verificationStatus!=='verified'){showToast('Withdraw করতে হলে অ্যাকাউন্ট ভেরিফাই করুন!','error');navigateTo('verification');return;}
+    const method=document.getElementById('withdrawMethod')?.value||'',number=document.getElementById('withdrawNumber')?.value.trim()||'',amount=Number(document.getElementById('withdrawAmount')?.value||0),uid=String(auth.currentUser?.uid||userProfile.uid||tgUser?.id||''),balance=Number(userProfile.walletSummary?.totalBalance||0);
+    if(!method||!number||!amount)return showToast('সব তথ্য পূরণ করুন','error');if(!/^01[3-9]\d{8}$/.test(number))return showToast('সঠিক একাউন্ট নম্বর দিন','error');if(amount<100)return showToast('সর্বনিম্ন ১০০ টাকা Withdraw করা যাবে','error');if(amount>balance)return showToast('পর্যাপ্ত ব্যালেন্স নেই','error');
+    const btn=document.getElementById('withdrawSubmitBtn');if(btn){btn.disabled=true;btn.innerHTML='<i class="fas fa-spinner fa-spin"></i> Processing...';}
+    let deducted=false,requestSaved=false,balanceRef=null,remaining=balance;
+    try{
+      const now=Date.now();balanceRef=db.ref(`users/${uid}/walletSummary/totalBalance`);const balTx=await balanceRef.transaction(cur=>{const n=Number(cur||0);if(n<amount)return;return Number((n-amount).toFixed(2));});
+      if(!balTx.committed)throw new Error('ব্যালেন্স পরিবর্তন করা যায়নি। আবার চেষ্টা করুন।');deducted=true;remaining=Number(balTx.snapshot.val()||0);
+      await db.ref(`users/${uid}/balance`).set(remaining);userProfile.walletSummary.totalBalance=remaining;userProfile.balance=remaining;
+      const reqRef=db.ref('withdrawRequests').push();const request={userId:uid,uid,telegramId:userProfile.telegramId||'',affiliateId:userProfile.affiliateId||'',fullName:userProfile.fullName||'',method,accountNumber:number,amount,status:'pending',requestedAt:now,createdAt:now};await reqRef.set(request);requestSaved=true;
+      await db.ref('walletTransactions').push({userId:uid,uid,type:'withdraw',title:'Withdraw Request',amount:-amount,status:'pending',withdrawRequestId:reqRef.key,method,accountNumber:number,createdAt:now,requestedAt:now}).catch(err=>console.warn('Withdraw ledger write failed; request itself is saved.',err));
+      sendTelegramMessage(userProfile.telegramId,`💸 <b>Withdraw Request Submitted</b>\n\n👤 <b>Name:</b> ${userProfile.fullName}\n🆔 <b>Affiliate ID:</b> ${userProfile.affiliateId}\n💰 <b>Amount:</b> ৳${amount.toFixed(2)}\n💳 <b>Method:</b> ${method}\n📱 <b>Account:</b> ${number}\n📅 <b>Time:</b> ${new Date(now).toLocaleString('en-BD',{timeZone:'Asia/Dhaka'})}`);
+      if(btn){btn.disabled=false;btn.innerHTML='Submit Withdraw Request';}
+      showWithdrawSuccess({name:userProfile.fullName||'User',method,number,amount,time:when(now),remaining,requestId:reqRef.key});
+    }catch(err){if(deducted&&!requestSaved&&balanceRef){await balanceRef.transaction(cur=>Number((Number(cur||0)+amount).toFixed(2))).catch(()=>{});userProfile.walletSummary.totalBalance=balance;userProfile.balance=balance;}if(btn){btn.disabled=false;btn.innerHTML='Submit Withdraw Request';}showToast('Withdraw সম্পন্ন হয়নি: '+(err.message||err),'error');}
+  };
+  window.showWithdrawSuccess=function(d){document.getElementById('withdrawSuccessOverlay')?.remove();const overlay=document.createElement('div');overlay.id='withdrawSuccessOverlay';overlay.className='withdraw-success-overlay';overlay.innerHTML=`<div class="withdraw-success-card"><div class="withdraw-success-icon"><i class="fas fa-check"></i></div><h2>Withdraw Successful!</h2><p class="success-sub">আপনার Withdraw Request সফলভাবে জমা হয়েছে</p><div class="withdraw-success-amount">৳${Number(d.amount).toFixed(2)}</div><div class="withdraw-detail-grid"><div class="withdraw-detail-cell"><small>নাম</small><b>${esc(d.name)}</b></div><div class="withdraw-detail-cell"><small>Payment Method</small><b>${esc(d.method)}</b></div><div class="withdraw-detail-cell"><small>Account Number</small><b>${esc(d.number)}</b></div><div class="withdraw-detail-cell"><small>Request Time</small><b>${esc(d.time)}</b></div><div class="withdraw-detail-cell"><small>Status</small><b style="color:#d58a19">Pending Review</b></div><div class="withdraw-detail-cell"><small>Request ID</small><b>${esc(d.requestId)}</b></div><div class="withdraw-detail-cell" style="grid-column:1/-1"><small>Remaining Main Balance</small><b>৳${Number(d.remaining).toFixed(2)}</b></div></div><button class="btn btn-green" style="width:100%;margin-top:17px" onclick="document.getElementById('withdrawSuccessOverlay')?.remove();navigateTo('wallet')">ঠিক আছে</button></div>`;overlay.addEventListener('click',e=>{if(e.target===overlay)overlay.remove();});document.body.appendChild(overlay);};
+})();
+</script>
+</body>
+</html>
